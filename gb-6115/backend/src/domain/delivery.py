@@ -6,9 +6,13 @@ def take_lease(tables, now, ttl):
     with db.begin_nested():
         row = db.execute(text(f"""
             WITH candidate AS (
-                SELECT event_key FROM {outbox}
-                WHERE NOT acknowledged AND lease_until <= :now
-                ORDER BY lease_until, event_key COLLATE "C"
+                SELECT events.event_key FROM {outbox} AS events
+                WHERE NOT events.acknowledged AND events.lease_until <= :now
+                  AND (events.predecessor IS NULL OR EXISTS (
+                      SELECT 1 FROM {outbox} AS parent
+                      WHERE parent.asset = events.predecessor AND parent.acknowledged
+                  ))
+                ORDER BY events.lease_until, events.event_key COLLATE "C"
                 LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             UPDATE {outbox} AS events
@@ -42,7 +46,8 @@ def acknowledge(tables, lease, now):
 
 def next_expiry(tables):
     return tables.db.execute(text(f"""
-        SELECT min(lease_until) FROM {tables.outbox} WHERE NOT acknowledged
+        SELECT min(lease_until) FROM {tables.outbox}
+        WHERE NOT acknowledged AND lease_until > 0
     """)).scalar_one()
 
 
